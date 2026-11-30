@@ -20,6 +20,8 @@ label{display:flex;flex-direction:column;font-size:13px;color:var(--mut);gap:3px
 .big{font-size:20px;font-weight:700}.mut{color:var(--mut);font-size:13px}.warn{border-left:4px solid #f59e0b}
 textarea{width:100%;height:280px}
 #foto{max-width:100%;max-height:420px;display:block;margin:8px 0;border-radius:8px}input[type=file]{height:auto;width:100%}
+.pbaris{display:grid;grid-template-columns:22px 20px minmax(0,1fr) minmax(0,1fr);gap:6px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.pbaris input[type=checkbox]{width:20px;height:20px}.pbaris input:not([type=checkbox]){width:100%;padding:6px}.pket{grid-column:3/5}.pket:empty{display:none}
 .grid>*{min-width:0}input,select{min-width:0;max-width:100%;height:42px}input[type=checkbox]{height:auto}
 input[type=date]{-webkit-appearance:none;appearance:none;display:block;width:100%;text-align:left}
 input[type=date]::-webkit-date-and-time-value{text-align:left;margin:0}
@@ -34,7 +36,7 @@ input[type=date]::-webkit-date-and-time-value{text-align:left;margin:0}
 const KEY='keu-affiliate-v1';
 const f=(k,l,t='text',o)=>({k,l,t,o});
 const tglCair=f('tanggal','Tanggal cair','date');
-const komisi=[tglCair,f('akun','Akun'),f('cair','Nominal cair (Rp)','number')];
+const komisi=[tglCair,f('akun','Akun'),f('cair','Nominal cair (Rp)','number'),f('pesanan','Pesanan selesai (opsional)','date')];
 const jasa=(a)=>[tglCair,...a,f('nilai','Nominal cair (Rp)','number')];
 const SCHEMA={
  biaya:{n:'Biaya operasional',f:[f('tanggal','Tanggal','date'),f('kategori','Kategori','select',[]),f('ket','Keterangan'),f('metode','Metode bayar','select',['Transfer','Tunai','E-wallet','Kartu']),f('nominal','Nominal (Rp)','number'),f('bukti','Bukti (nama file / link)')]},
@@ -79,6 +81,30 @@ function nominalDari(teks){
  }
  return hasil;
 }
+function barisShopee(lines,now){
+ const pos=l=>(l.bbox.y0+l.bbox.y1)/2,tgl=[],uang=[];
+ for(const l of lines){
+  const d=/Selesai\s*(\d{1,2})\s*[-–—./]\s*(\d{1,2})(?!\d)/i.exec(l.text);
+  if(d){
+   let y=Number(now.slice(0,4));const buat=()=>y+'-'+d[2].padStart(2,'0')+'-'+d[1].padStart(2,'0');
+   if(buat()>now)y--;
+   const x=new Date(buat()+'T12:00:00');
+   tgl.push({y:pos(l),pesanan:!isNaN(x)&&iso(x)===buat()?buat():''});
+  }
+  if(/Total/i.test(l.text))continue;
+  const m=/R[pP]\s*([\d.,]+)/.exec(l.text);
+  if(m){const t=m[1].replace(/[.,]+$/,'');uang.push({y:pos(l),n:/^\d{1,3}([.,]\d{3})*$/.test(t)?Number(t.replace(/\D/g,'')):0})}
+ }
+ tgl.sort((a,b)=>a.y-b.y);
+ const jarak=tgl.slice(1).map((t,i)=>t.y-tgl[i].y).sort((a,b)=>a-b),h=jarak[Math.floor(jarak.length/2)];
+ const pakai=new Set();
+ return tgl.map(t=>{
+  const c=h?uang.filter(u=>!pakai.has(u)&&u.y-t.y>-0.25*h&&u.y-t.y<0.55*h).sort((a,b)=>Math.abs(a.y-t.y)-Math.abs(b.y-t.y))[0]:(tgl.length===1&&uang.length===1?uang[0]:null);
+  if(c)pakai.add(c);
+  return{pesanan:t.pesanan,nominal:c?c.n:0};
+ });
+}
+const sudahAda=(db,k,akun,x)=>db[k].some(r=>r.akun===akun&&r.pesanan===x.pesanan&&Number(r.cair)===x.nominal);
 function saring(rows,q,bln,akun){
  const t=String(q).trim().toLowerCase(),angka=/^[\d.]+$/.test(t)?t.replace(/\./g,''):'';
  return rows.filter(r=>(!akun||r.akun===akun)&&(!bln||String(r.tanggal).startsWith(bln))&&(!t||Object.entries(r).some(([k,v])=>k!=='id'&&k!=='produk'&&(String(v).toLowerCase().includes(t)||(angka&&String(v).includes(angka))))));
@@ -175,10 +201,40 @@ async function bacaFoto(file){
  try{
   await muatOCR();const{data}=await window.Tesseract.recognize(file,'eng');
   if(!st.isConnected||img.src!==fotoURL)return;
+  const rows=src(db,tab).tipe==='komisi'?barisShopee(data.lines||[],today()):[];
+  if(rows.length){st.textContent=rows.length+' baris terbaca, urut sesuai screenshot. Cocokkan satu per satu.';periksa(rows);return}
   const l=nominalDari(data.text);
   st.textContent=l.length?'Ketuk nominal yang benar, lalu cocokkan dengan gambar sebelum menyimpan.':'Tidak ada nominal terbaca. Ketik manual sambil melihat gambar.';
   pil.innerHTML=l.map(n=>`<button type="button" data-nom="${n}">${rp(n)}</button> `).join('');
  }catch(e){if(st.isConnected)st.textContent='Pembaca gambar gagal dimuat (perlu internet, dan buka di Chrome/Edge/Safari). Ketik manual sambil melihat gambar.'}
+}
+function periksa(rows){
+ const akun=akunList(db,tab),sel=db.lastAkun[tab]||akun[0]||'';
+ $('#ocrpil').innerHTML=`<div id="periksa" style="width:100%">${akun.length?`<div class="grid"><label>Akun untuk semua baris<select id="pakun">${akun.map(a=>`<option ${a===sel?'selected':''}>${esc(a)}</option>`).join('')}</select></label><label>Tanggal cair<input type="date" id="pcair"></label></div><p class="mut">Tanggal cair boleh dikosongkan: tiap baris memakai tanggal pesanan selesai.</p>`:'<p><b>Tambahkan akun dulu</b>, lalu pilih ulang screenshot.</p>'}${rows.map((x,i)=>`<div class="pbaris"><input type="checkbox" class="pcek" aria-label="Pilih baris ${i+1}"><b>${i+1}</b><input type="date" class="ptgl" aria-label="Pesanan selesai baris ${i+1}" value="${x.pesanan}"><input type="text" class="rp pnom" inputmode="numeric" aria-label="Nominal baris ${i+1}" placeholder="Isi manual" value="${x.nominal?titik(x.nominal):''}"><span class="mut pket"></span></div>`).join('')}<p id="ptotal"></p>${akun.length?'<button type="button" class="pri" data-act="simpansemua">Simpan baris terpilih</button>':''}</div>`;
+ tandai();
+}
+const bacaBaris=el=>({pesanan:el.querySelector('.ptgl').value,nominal:Number(digits(el.querySelector('.pnom').value))||0});
+function tandai(satu){
+ const a=$('#pakun')?.value;
+ (satu?[satu]:document.querySelectorAll('.pbaris')).forEach(el=>{
+  const x=bacaBaris(el),ada=sudahAda(db,tab,a,x),kurang=!x.pesanan||!x.nominal,c=el.querySelector('.pcek');
+  c.checked=!ada&&!kurang;c.disabled=kurang;el.querySelector('.pket').textContent=kurang?'Lengkapi':ada?'Sudah tercatat':'';
+ });
+ jumlah();
+}
+function jumlah(){
+ const l=[...document.querySelectorAll('.pbaris')].filter(el=>el.querySelector('.pcek').checked);
+ $('#ptotal').innerHTML=`Dipilih ${l.length} baris · Total <b>${rp(l.reduce((t,el)=>t+bacaBaris(el).nominal,0))}</b>`;
+}
+function simpanSemua(){
+ const k=tab,akun=$('#pakun').value,cair=$('#pcair').value;
+ const l=[...document.querySelectorAll('.pbaris')].filter(el=>el.querySelector('.pcek').checked).map(bacaBaris);
+ if(!l.length){info('Belum ada baris yang dipilih.');return}
+ const total=l.reduce((t,x)=>t+x.nominal,0);
+ dialog(`Simpan ${l.length} data ke akun ${akun}, total ${rp(total)}? Tanggal cair: ${cair||'sama dengan tanggal pesanan selesai'}.`,()=>{
+  l.forEach((x,i)=>db[k].push({id:Date.now().toString(36)+i+Math.random().toString(36).slice(2,6),tanggal:cair||x.pesanan,akun,cair:String(x.nominal),pesanan:x.pesanan}));
+  db.lastAkun[k]=akun;save();
+ },'Ya, simpan');
 }
 function render(){
  $('#nav').innerHTML=tabs().map(([k,v])=>`<button data-tab="${esc(k)}" class="${k===tab?'on':''}">${esc(v)}</button>`).join('');
@@ -196,7 +252,7 @@ function render(){
  }else if(schema(db,tab)){
   const S=schema(db,tab),cur=db[tab].find(r=>r.id===edit)||{};
   if(S.f.some(x=>x.k==='akun'))h+=`<form class="card" id="formakun"><h2>Akun ${esc(S.n)}</h2>${akunList(db,tab).map((a,i)=>baris(`data-akunnama="${i}"`,a,'Nama akun',`<button type="button" data-delakun="${i}" aria-label="Hapus akun ${esc(a)}">Hapus</button>`)).join('')||'<p class="mut">Belum ada akun. Tambahkan sekali, lalu tinggal pilih.</p>'}<input name="nama" placeholder="Nama akun baru" required> <button>Tambah akun</button></form>`;
-  if(tab!=='biaya')h+=`<div class="card"><h2>Isi dari screenshot (uji coba)</h2><input type="file" id="ss" accept="image/*" aria-label="Pilih screenshot"><img id="foto" alt="Pratinjau screenshot" hidden><p class="mut" id="ocrstat">Pilih screenshot total pencairan. Tidak ada yang tersimpan sebelum kamu menekan Simpan.</p><div id="ocrpil" style="display:flex;flex-wrap:wrap;gap:6px"></div></div>`;
+  if(tab!=='biaya')h+=`<div class="card"><h2>Isi dari screenshot (uji coba)</h2><input type="file" id="ss" accept="image/*" aria-label="Pilih screenshot"><img id="foto" alt="Pratinjau screenshot" hidden><p class="mut" id="ocrstat">Pilih screenshot Laporan Komisi atau total pencairan. Tidak ada yang tersimpan sebelum kamu menekan Simpan.</p><div id="ocrpil" style="display:flex;flex-wrap:wrap;gap:6px"></div></div>`;
   h+=`<form class="card" id="form"><h2>${edit?'Ubah':'Tambah'}: ${esc(S.n)}</h2><div class="grid">${S.f.map(x=>{const v=cur[x.k]??(x.k==='tanggal'?today():'');if(x.k==='akun'){const l=akunList(db,tab),sel=cur.akun||db.lastAkun[tab]||l[0]||'';const o=sel&&!l.includes(sel)?[...l,sel]:l;return`<label>Akun<select name="akun" required>${o.length?o.map(a=>`<option ${a===sel?'selected':''}>${esc(a)}</option>`).join(''):'<option value="">Tambah akun dulu</option>'}</select></label>`}let op=x.k==='kategori'?db.kategori:x.o;if(x.k==='kategori'&&v&&!op.includes(v))op=[...op,v];return`<label>${x.l}${x.t==='select'?`<select name="${x.k}" required>${op.map(o=>`<option ${o===v?'selected':''}>${esc(o)}</option>`).join('')}</select>`:`<input name="${x.k}" type="${x.t==='number'?'text':x.t}" ${x.t==='number'?'class="rp" inputmode="numeric" autocomplete="off"':''} value="${esc(x.t==='number'?titik(v):v)}" ${x.k==='tanggal'||x.k==='nominal'||x.k==='cair'||x.k==='nilai'?'required':''}>`}</label>`}).join('')}</div><p><button class="pri">Simpan</button> ${edit?'<button type="button" data-act="batal">Batal</button>':''}</p></form>`;
   const bulan=[...new Set(db[tab].map(r=>String(r.tanggal).slice(0,7)))].sort().reverse();
   h+=`<div class="card"><div class="grid"><label>Cari<input id="cari" type="search" value="${esc(filt.q)}" placeholder="Nama, keterangan, nominal"></label><label>${src(db,tab)?'Bulan pencairan':'Bulan'}<select id="bln"><option value="">Semua bulan</option>${bulan.map(b=>`<option value="${esc(b)}" ${b===filt.bln?'selected':''}>${new Date(b+'-01T12:00:00').toLocaleDateString('id-ID',{month:'long',year:'numeric'})}</option>`).join('')}</select></label>${S.f.some(x=>x.k==='akun')?`<label>Akun<select id="fakun"><option value="">Semua akun</option>${[...new Set([...akunList(db,tab),...db[tab].map(r=>r.akun).filter(Boolean)])].map(a=>`<option ${a===filt.akun?'selected':''}>${esc(a)}</option>`).join('')}</select></label><label>Urutkan<select id="urut"><option value="bulan">Bulan pencairan</option><option value="akun" ${filt.urut==='akun'?'selected':''}>Nama akun (A–Z)</option></select></label>`:''}</div><div class="scroll" id="hasil">${hasil()}</div></div>`;
@@ -214,6 +270,7 @@ function render(){
 document.addEventListener('click',e=>{
  const t=e.target.closest('button');if(!t)return;const d=t.dataset;
  if(d.tab){tab=d.tab;edit=null;filt={q:'',bln:'',akun:'',urut:'bulan'}}
+ else if(d.act==='simpansemua'){simpanSemua();return}
  else if(d.nom){const i=$('#form [name=cair]')||$('#form [name=nilai]');i.value=titik(d.nom);i.scrollIntoView({block:'center'});$('#ocrstat').textContent='Terisi '+rp(Number(d.nom))+'. Periksa tanggal cair dan akun/klien, lalu tekan Simpan.';return}
  else if(d.delkat){if(db.kategori.length===1){info('Minimal satu kategori.');return}const a=db.kategori[d.delkat];dialog(`Hapus kategori ${a}? Data yang sudah tercatat tidak berubah.`,()=>{db.kategori=db.kategori.filter(x=>x!==a);save()},'Ya, hapus');return}
  else if(d.edit)edit=d.edit;
@@ -257,7 +314,11 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',e=>{
  const t=e.target;
  const D=t.dataset;
- if(t.id==='ss'){if(t.files[0])bacaFoto(t.files[0])}
+ if(t.classList.contains('pcek')){jumlah()}
+ else if(t.id==='pakun'){tandai()}
+ else if(t.classList.contains('ptgl')||t.classList.contains('pnom')){tandai(t.closest('.pbaris'))}
+ else if(t.id==='pcair'){}
+ else if(t.id==='ss'){if(t.files[0])bacaFoto(t.files[0])}
  else if(t.id==='fakun'||t.id==='urut'){filt[t.id==='urut'?'urut':'akun']=t.value;$('#hasil').innerHTML=hasil()}
  else if(t.id==='bln'){filt.bln=t.value;$('#hasil').innerHTML=hasil()}
  else if(D.srcnama){const m=renameSource(db,D.srcnama,t.value);if(m){info(m);t.value=src(db,D.srcnama).n;return}save();const b=[...document.querySelectorAll('#nav button')].find(b=>b.dataset.tab===D.srcnama);if(b)b.textContent=src(db,D.srcnama).n}
@@ -273,7 +334,7 @@ document.addEventListener('change',e=>{
 });
 render();
 }
-if(typeof module!=='undefined')module.exports={nominalDari,rapikan,urut,renameSource,renameAkun,addKat,renameKat,saring,addAkun,akunList,addSource,removeSource,titik,blank,sample,summary,saldo,pending,range,report};
+if(typeof module!=='undefined')module.exports={barisShopee,sudahAda,nominalDari,rapikan,urut,renameSource,renameAkun,addKat,renameKat,saring,addAkun,akunList,addSource,removeSource,titik,blank,sample,summary,saldo,pending,range,report};
 </script>
 </body>
 </html>
