@@ -36,7 +36,7 @@ input[type=date]::-webkit-date-and-time-value{text-align:left;margin:0}
 const KEY='keu-affiliate-v1';
 const f=(k,l,t='text',o)=>({k,l,t,o});
 const tglCair=f('tanggal','Tanggal cair','date');
-const komisi=[tglCair,f('akun','Akun'),f('cair','Nominal cair (Rp)','number'),f('pesanan','Pesanan selesai (opsional)','date')];
+const komisi=[tglCair,f('akun','Akun'),f('cair','Nominal cair (Rp)','number'),f('pesanan','Tanggal di laporan (opsional)','date')];
 const jasa=(a)=>[tglCair,...a,f('nilai','Nominal cair (Rp)','number')];
 const SCHEMA={
  biaya:{n:'Biaya operasional',f:[f('tanggal','Tanggal','date'),f('kategori','Kategori','select',[]),f('ket','Keterangan'),f('metode','Metode bayar','select',['Transfer','Tunai','E-wallet','Kartu']),f('nominal','Nominal (Rp)','number'),f('bukti','Bukti (nama file / link)')]},
@@ -81,15 +81,21 @@ function nominalDari(teks){
  }
  return hasil;
 }
-function barisShopee(lines,now){
+const BULAN=['januari','februari','maret','april','mei','juni','juli','agustus','september','oktober','november','desember'];
+function barisLaporan(lines,now,tinggi){
  const pos=l=>(l.bbox.y0+l.bbox.y1)/2,tgl=[],uang=[];
  for(const l of lines){
-  const d=/Selesai\s*(\d{1,2})\s*[-–—./]\s*(\d{1,2})(?!\d)/i.exec(l.text);
-  if(d){
-   let y=Number(now.slice(0,4));const buat=()=>y+'-'+d[2].padStart(2,'0')+'-'+d[1].padStart(2,'0');
+  const shopee=/Selesai\s*(\d{1,2})\s*[-–—./]\s*(\d{1,2})(?!\d)/i.exec(l.text);
+  // TikTok: "30 November +Rp712.951". Baris rentang tanggal (memuat tahun) dilewati.
+  const tt=!shopee&&!/\b20\d\d\b/.test(l.text)&&/^\W*(\d{1,2})\s+([A-Za-z]{3,})/.exec(l.text);
+  const bln=tt?BULAN.findIndex(b=>b.startsWith(tt[2].slice(0,3).toLowerCase())):-1;
+  if(shopee||bln>=0){
+   const hari=(shopee||tt)[1].padStart(2,'0'),mm=shopee?shopee[2].padStart(2,'0'):String(bln+1).padStart(2,'0');
+   let y=Number(now.slice(0,4));const buat=()=>y+'-'+mm+'-'+hari;
    if(buat()>now)y--;
    const x=new Date(buat()+'T12:00:00');
-   tgl.push({y:pos(l),pesanan:!isNaN(x)&&iso(x)===buat()?buat():''});
+   const ragu=(!!tinggi&&l.bbox.y1>=tinggi-3)||(!!tt&&!['',BULAN[bln]].includes(tt[2].toLowerCase())&&tt[2].length!==3)||/-\s*R[pP]/.test(l.text);
+   tgl.push({y:pos(l),ragu,pesanan:!isNaN(x)&&iso(x)===buat()?buat():''});
   }
   if(/Total/i.test(l.text))continue;
   const m=/R[pP]\s*([\d.,]+)/.exec(l.text);
@@ -101,7 +107,7 @@ function barisShopee(lines,now){
  return tgl.map(t=>{
   const c=h?uang.filter(u=>!pakai.has(u)&&u.y-t.y>-0.25*h&&u.y-t.y<0.55*h).sort((a,b)=>Math.abs(a.y-t.y)-Math.abs(b.y-t.y))[0]:(tgl.length===1&&uang.length===1?uang[0]:null);
   if(c)pakai.add(c);
-  return{pesanan:t.pesanan,nominal:c?c.n:0};
+  return t.ragu?{pesanan:'',nominal:0,ragu:true}:{pesanan:t.pesanan,nominal:c?c.n:0};
  });
 }
 const sudahAda=(db,k,akun,x)=>db[k].some(r=>r.akun===akun&&r.pesanan===x.pesanan&&Number(r.cair)===x.nominal);
@@ -194,6 +200,7 @@ const baris=(attr,nilai,label,del)=>`<p style="display:flex;gap:8px;align-items:
 const OCR_URL='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
 const muatOCR=()=>window.Tesseract?Promise.resolve():new Promise((ok,gagal)=>{const x=document.createElement('script');x.src=OCR_URL;x.onload=ok;x.onerror=()=>{x.remove();gagal()};document.head.appendChild(x)});
 let fotoURL='';
+const tinggiGambar=img=>img.decode().then(()=>img.naturalHeight,()=>0);
 async function bacaFoto(file){
  const st=$('#ocrstat'),pil=$('#ocrpil'),img=$('#foto');if(!st)return;
  if(fotoURL)URL.revokeObjectURL(fotoURL);fotoURL=URL.createObjectURL(file);img.src=fotoURL;img.hidden=false;pil.innerHTML='';
@@ -201,7 +208,8 @@ async function bacaFoto(file){
  try{
   await muatOCR();const{data}=await window.Tesseract.recognize(file,'eng');
   if(!st.isConnected||img.src!==fotoURL)return;
-  const rows=src(db,tab).tipe==='komisi'?barisShopee(data.lines||[],today()):[];
+  const rows=src(db,tab).tipe==='komisi'?barisLaporan(data.lines||[],today(),await tinggiGambar(img)):[];
+  if(!st.isConnected||img.src!==fotoURL)return;
   if(rows.length){st.textContent=rows.length+' baris terbaca, urut sesuai screenshot. Cocokkan satu per satu.';periksa(rows);return}
   const l=nominalDari(data.text);
   st.textContent=l.length?'Ketuk nominal yang benar, lalu cocokkan dengan gambar sebelum menyimpan.':'Tidak ada nominal terbaca. Ketik manual sambil melihat gambar.';
@@ -210,7 +218,7 @@ async function bacaFoto(file){
 }
 function periksa(rows){
  const akun=akunList(db,tab),sel=db.lastAkun[tab]||akun[0]||'';
- $('#ocrpil').innerHTML=`<div id="periksa" style="width:100%">${akun.length?`<div class="grid"><label>Akun untuk semua baris<select id="pakun">${akun.map(a=>`<option ${a===sel?'selected':''}>${esc(a)}</option>`).join('')}</select></label><label>Tanggal cair<input type="date" id="pcair"></label></div><p class="mut">Tanggal cair boleh dikosongkan: tiap baris memakai tanggal pesanan selesai.</p>`:'<p><b>Tambahkan akun dulu</b>, lalu pilih ulang screenshot.</p>'}${rows.map((x,i)=>`<div class="pbaris"><input type="checkbox" class="pcek" aria-label="Pilih baris ${i+1}"><b>${i+1}</b><input type="date" class="ptgl" aria-label="Pesanan selesai baris ${i+1}" value="${x.pesanan}"><input type="text" class="rp pnom" inputmode="numeric" aria-label="Nominal baris ${i+1}" placeholder="Isi manual" value="${x.nominal?titik(x.nominal):''}"><span class="mut pket"></span></div>`).join('')}<p id="ptotal"></p>${akun.length?'<button type="button" class="pri" data-act="simpansemua">Simpan baris terpilih</button>':''}</div>`;
+ $('#ocrpil').innerHTML=`<div id="periksa" style="width:100%">${akun.length?`<div class="grid"><label>Akun untuk semua baris<select id="pakun">${akun.map(a=>`<option ${a===sel?'selected':''}>${esc(a)}</option>`).join('')}</select></label><label>Tanggal cair<input type="date" id="pcair"></label></div><p class="mut">Tanggal cair boleh dikosongkan: tiap baris memakai tanggal di laporan.</p>`:'<p><b>Tambahkan akun dulu</b>, lalu pilih ulang screenshot.</p>'}${rows.map((x,i)=>`<div class="pbaris"><input type="checkbox" class="pcek" aria-label="Pilih baris ${i+1}"><b>${i+1}</b><input type="date" class="ptgl" aria-label="Tanggal laporan baris ${i+1}" value="${x.pesanan}"><input type="text" class="rp pnom" inputmode="numeric" aria-label="Nominal baris ${i+1}" placeholder="Isi manual" value="${x.nominal?titik(x.nominal):''}"><span class="mut pket" data-ragu="${x.ragu?1:''}"></span></div>`).join('')}<p id="ptotal"></p>${akun.length?'<button type="button" class="pri" data-act="simpansemua">Simpan baris terpilih</button>':''}</div>`;
  tandai();
 }
 const bacaBaris=el=>({pesanan:el.querySelector('.ptgl').value,nominal:Number(digits(el.querySelector('.pnom').value))||0});
@@ -218,7 +226,7 @@ function tandai(satu){
  const a=$('#pakun')?.value;
  (satu?[satu]:document.querySelectorAll('.pbaris')).forEach(el=>{
   const x=bacaBaris(el),ada=sudahAda(db,tab,a,x),kurang=!x.pesanan||!x.nominal,c=el.querySelector('.pcek');
-  c.checked=!ada&&!kurang;c.disabled=kurang;el.querySelector('.pket').textContent=kurang?'Lengkapi':ada?'Sudah tercatat':'';
+  c.checked=!ada&&!kurang;c.disabled=kurang;el.querySelector('.pket').textContent=kurang?(el.querySelector('.pket').dataset.ragu?'Terpotong atau meragukan, isi manual':'Lengkapi'):ada?'Sudah tercatat':'';
  });
  jumlah();
 }
@@ -231,7 +239,7 @@ function simpanSemua(){
  const l=[...document.querySelectorAll('.pbaris')].filter(el=>el.querySelector('.pcek').checked).map(bacaBaris);
  if(!l.length){info('Belum ada baris yang dipilih.');return}
  const total=l.reduce((t,x)=>t+x.nominal,0);
- dialog(`Simpan ${l.length} data ke akun ${akun}, total ${rp(total)}? Tanggal cair: ${cair||'sama dengan tanggal pesanan selesai'}.`,()=>{
+ dialog(`Simpan ${l.length} data ke akun ${akun}, total ${rp(total)}? Tanggal cair: ${cair||'sama dengan tanggal di laporan'}.`,()=>{
   l.forEach((x,i)=>db[k].push({id:Date.now().toString(36)+i+Math.random().toString(36).slice(2,6),tanggal:cair||x.pesanan,akun,cair:String(x.nominal),pesanan:x.pesanan}));
   db.lastAkun[k]=akun;save();
  },'Ya, simpan');
@@ -252,7 +260,7 @@ function render(){
  }else if(schema(db,tab)){
   const S=schema(db,tab),cur=db[tab].find(r=>r.id===edit)||{};
   if(S.f.some(x=>x.k==='akun'))h+=`<form class="card" id="formakun"><h2>Akun ${esc(S.n)}</h2>${akunList(db,tab).map((a,i)=>baris(`data-akunnama="${i}"`,a,'Nama akun',`<button type="button" data-delakun="${i}" aria-label="Hapus akun ${esc(a)}">Hapus</button>`)).join('')||'<p class="mut">Belum ada akun. Tambahkan sekali, lalu tinggal pilih.</p>'}<input name="nama" placeholder="Nama akun baru" required> <button>Tambah akun</button></form>`;
-  if(tab!=='biaya')h+=`<div class="card"><h2>Isi dari screenshot (uji coba)</h2><input type="file" id="ss" accept="image/*" aria-label="Pilih screenshot"><img id="foto" alt="Pratinjau screenshot" hidden><p class="mut" id="ocrstat">Pilih screenshot Laporan Komisi atau total pencairan. Tidak ada yang tersimpan sebelum kamu menekan Simpan.</p><div id="ocrpil" style="display:flex;flex-wrap:wrap;gap:6px"></div></div>`;
+  if(tab!=='biaya')h+=`<div class="card"><h2>Isi dari screenshot (uji coba)</h2><input type="file" id="ss" accept="image/*" aria-label="Pilih screenshot"><img id="foto" alt="Pratinjau screenshot" hidden><p class="mut" id="ocrstat">Pilih screenshot Laporan Komisi Shopee, Riwayat penghasilan TikTok, atau total pencairan. Tidak ada yang tersimpan sebelum kamu menekan Simpan.</p><div id="ocrpil" style="display:flex;flex-wrap:wrap;gap:6px"></div></div>`;
   h+=`<form class="card" id="form"><h2>${edit?'Ubah':'Tambah'}: ${esc(S.n)}</h2><div class="grid">${S.f.map(x=>{const v=cur[x.k]??(x.k==='tanggal'?today():'');if(x.k==='akun'){const l=akunList(db,tab),sel=cur.akun||db.lastAkun[tab]||l[0]||'';const o=sel&&!l.includes(sel)?[...l,sel]:l;return`<label>Akun<select name="akun" required>${o.length?o.map(a=>`<option ${a===sel?'selected':''}>${esc(a)}</option>`).join(''):'<option value="">Tambah akun dulu</option>'}</select></label>`}let op=x.k==='kategori'?db.kategori:x.o;if(x.k==='kategori'&&v&&!op.includes(v))op=[...op,v];return`<label>${x.l}${x.t==='select'?`<select name="${x.k}" required>${op.map(o=>`<option ${o===v?'selected':''}>${esc(o)}</option>`).join('')}</select>`:`<input name="${x.k}" type="${x.t==='number'?'text':x.t}" ${x.t==='number'?'class="rp" inputmode="numeric" autocomplete="off"':''} value="${esc(x.t==='number'?titik(v):v)}" ${x.k==='tanggal'||x.k==='nominal'||x.k==='cair'||x.k==='nilai'?'required':''}>`}</label>`}).join('')}</div><p><button class="pri">Simpan</button> ${edit?'<button type="button" data-act="batal">Batal</button>':''}</p></form>`;
   const bulan=[...new Set(db[tab].map(r=>String(r.tanggal).slice(0,7)))].sort().reverse();
   h+=`<div class="card"><div class="grid"><label>Cari<input id="cari" type="search" value="${esc(filt.q)}" placeholder="Nama, keterangan, nominal"></label><label>${src(db,tab)?'Bulan pencairan':'Bulan'}<select id="bln"><option value="">Semua bulan</option>${bulan.map(b=>`<option value="${esc(b)}" ${b===filt.bln?'selected':''}>${new Date(b+'-01T12:00:00').toLocaleDateString('id-ID',{month:'long',year:'numeric'})}</option>`).join('')}</select></label>${S.f.some(x=>x.k==='akun')?`<label>Akun<select id="fakun"><option value="">Semua akun</option>${[...new Set([...akunList(db,tab),...db[tab].map(r=>r.akun).filter(Boolean)])].map(a=>`<option ${a===filt.akun?'selected':''}>${esc(a)}</option>`).join('')}</select></label><label>Urutkan<select id="urut"><option value="bulan">Bulan pencairan</option><option value="akun" ${filt.urut==='akun'?'selected':''}>Nama akun (A–Z)</option></select></label>`:''}</div><div class="scroll" id="hasil">${hasil()}</div></div>`;
@@ -334,7 +342,7 @@ document.addEventListener('change',e=>{
 });
 render();
 }
-if(typeof module!=='undefined')module.exports={barisShopee,sudahAda,nominalDari,rapikan,urut,renameSource,renameAkun,addKat,renameKat,saring,addAkun,akunList,addSource,removeSource,titik,blank,sample,summary,saldo,pending,range,report};
+if(typeof module!=='undefined')module.exports={barisLaporan,sudahAda,nominalDari,rapikan,urut,renameSource,renameAkun,addKat,renameKat,saring,addAkun,akunList,addSource,removeSource,titik,blank,sample,summary,saldo,pending,range,report};
 </script>
 </body>
 </html>
